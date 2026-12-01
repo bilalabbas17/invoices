@@ -1,6 +1,7 @@
 // Saving and loading. Everything lives in this browser's localStorage on the device; nothing is sent anywhere.
 
 import { todayISO, addDaysISO, toISO, parseISO } from './format.js';
+import { DEFAULT_MESSAGES, mergeMessages } from './messages.js';
 
 export const STORAGE_KEY = 'invoices-app/v1';
 export const APP_ID = 'day-rate-invoices';
@@ -29,12 +30,19 @@ export function defaultState() {
       notes: 'Thank you for your business.',
       terms: '',
       defaultDescription: 'Day rate',
-      template: 'classic', accent: '#0F6B5C',
+      template: 'bilal', templateNames: {}, accent: '#0F6B5C',
       itemiseDays: true,
+      creditPrefix: 'CN-', creditNext: 1, // credit notes have their own numbers
+      yearStart: 'tax',                 // 'tax' = UK tax year (6 April), or 1–12 = the 1st of that month
+      lock: { enabled: false, after: 60, method: 'pin' }, // 'pin' or 'faceid'; locks again after this many seconds away
+      messages: DEFAULT_MESSAGES.map(m => ({ ...m })), // email wording, editable in Settings
+      mileage: { vehicle: 'car', home: '' },
     },
     clients: [],
-    invoices: [],
-    meta: { createdAt: Date.now(), lastBackupAt: null, example: false, hideInstallHint: false },
+    invoices: [],          // invoices and credit notes (kind: 'credit')
+    trips: [],             // mileage log
+    expenses: [],          // receipts and costs; photos are kept in files.js
+    meta: { createdAt: Date.now(), lastBackupAt: null, example: false, hideInstallHint: false, pin: null, passkey: null },
   };
 }
 
@@ -54,7 +62,11 @@ export function normalise(data) {
   s.invoices = Array.isArray(s.invoices)
     ? s.invoices.filter(isPlain).map(inv => ({ ...inv, lines: Array.isArray(inv.lines) ? inv.lines.filter(isPlain) : [] }))
     : [];
+  s.trips = Array.isArray(s.trips) ? s.trips.filter(isPlain) : [];
+  s.expenses = Array.isArray(s.expenses) ? s.expenses.filter(isPlain) : [];
   if (!s.banks.some(b => b.id === s.defaultBankId)) s.defaultBankId = s.banks[0]?.id ?? null;
+  if (!isPlain(s.settings.templateNames)) s.settings.templateNames = {};
+  s.settings.messages = mergeMessages(data?.settings?.messages);
   return s;
 }
 
@@ -81,8 +93,9 @@ export function saveState(state) {
   }
 }
 
-export function makeBackup(state) {
-  return JSON.stringify({ app: APP_ID, kind: 'backup', version: 1, exportedAt: new Date().toISOString(), data: state }, null, 2);
+/** files: receipt photos as { id: dataUrl }, so a backup has everything. */
+export function makeBackup(state, files = {}) {
+  return JSON.stringify({ app: APP_ID, kind: 'backup', version: 1, exportedAt: new Date().toISOString(), data: state, files }, null, 2);
 }
 
 export function readBackup(text) {
@@ -92,7 +105,8 @@ export function readBackup(text) {
   if (!isPlain(data) || !Array.isArray(data.invoices) || !Array.isArray(data.clients)) {
     throw new Error('That file isn’t a backup from this app.');
   }
-  return { state: normalise(data), exportedAt: obj.exportedAt || null };
+  const files = obj && isPlain(obj.files) ? Object.fromEntries(Object.entries(obj.files).filter(([, v]) => typeof v === 'string' && v.startsWith('data:'))) : {};
+  return { state: normalise(data), files, exportedAt: obj.exportedAt || null };
 }
 
 // ---------- example data (clearly marked, only offered when the app is empty) ----------
@@ -128,7 +142,8 @@ export function exampleState() {
   };
   const northfield = {
     id: uid(), name: 'Northfield Studio', contactName: 'Sam Patel', email: 'sam@example.com',
-    address: '88 Mill Road\nLeeds\nLS1 5AB', dayRate: 280, description: 'Day rate', termsDays: 14,
+    address: '88 Mill Road\nLeeds\nLS1 5AB', dayRate: 280, description: 'Full Weekday',
+    weekendRate: 320, weekendDescription: 'Full Day Weekend', termsDays: 14,
     template: 'modern', bankId: null, chargeVat: true, reference: 'PO 4471', notes: '',
   };
   s.clients = [harbour, northfield];
@@ -162,5 +177,15 @@ export function exampleState() {
   };
   s.invoices = [inv1, inv2, inv3];
   s.settings.nextNumber = 4;
+  s.settings.mileage = { vehicle: 'car', home: 'Home' };
+  const trip = (date, to, miles, client) => ({ id: uid(), date, from: 'Home', to, miles, returnTrip: true, purpose: `Work for ${client.name}`, clientId: client.id, createdAt: Date.now() });
+  s.trips = [
+    ...weekdays(monthStart(-1), monthStart(0), 4).map(d => trip(d, 'Leeds', 44, northfield)),
+    ...weekdays(addDaysISO(today, -21), today, 3).map(d => trip(d, 'Bristol', 168, harbour)),
+  ];
+  s.expenses = [
+    { id: uid(), date: addDaysISO(today, -9), description: 'Parking, Bristol', category: 'Parking and tolls', amount: 12.5, vat: 0, clientId: harbour.id, recharge: false, invoiceId: null, lineId: null, receipt: null, createdAt: Date.now() },
+    { id: uid(), date: addDaysISO(today, -30), description: 'Professional body membership', category: 'Professional fees and subscriptions', amount: 180, vat: 0, clientId: null, recharge: false, invoiceId: null, lineId: null, receipt: null, createdAt: Date.now() },
+  ];
   return s;
 }

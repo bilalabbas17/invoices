@@ -31,6 +31,19 @@ export function moneyWhole(pence) {
   return numberFormat(0).format(Math.round((Number(pence) || 0) / 100));
 }
 
+const wholeFormat = new Intl.NumberFormat('en-GB', { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+const penceFormat = new Intl.NumberFormat('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+/** Pence → "350", "4,645" or "83.70": no £ sign, and pence only when there are some. */
+export function amountPlain(pence) {
+  const p = Math.round(Number(pence) || 0);
+  return p % 100 === 0 ? wholeFormat.format(p / 100) : penceFormat.format(p / 100);
+}
+/** Pence → "£4,645" or "£4,645.50" */
+export function moneyShort(pence) {
+  const p = Math.round(Number(pence) || 0);
+  return `${p < 0 ? '-' : ''}£${amountPlain(Math.abs(p))}`;
+}
+
 /** Read a typed amount such as "£1,250.50" or "350". */
 export function parseAmount(value) {
   if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
@@ -46,6 +59,11 @@ export function numInput(v) {
   if (v === '' || v == null) return '';
   const n = Math.round((Number(v) || 0) * 100) / 100;
   return Number.isInteger(n) ? String(n) : n.toFixed(2);
+}
+const groupedFormat = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 1 });
+/** 1696 → "1,696", 12.25 → "12.3" (for miles and counts on screen) */
+export function fmtNumber(n) {
+  return groupedFormat.format(Number(n) || 0);
 }
 export function plural(n, word, pluralWord = `${word}s`) {
   const q = Math.round((Number(n) || 0) * 100) / 100;

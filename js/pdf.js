@@ -4,7 +4,14 @@
 //  - toSvg():  draws the same operations as SVG for the on-screen preview.
 // No DOM access, so it also runs under Node for testing.
 
-import { HELVETICA, HELVETICA_BOLD, FIRST_CHAR, LAST_CHAR } from './metrics.js';
+import { HELVETICA, HELVETICA_BOLD, TIMES, TIMES_BOLD, FIRST_CHAR, LAST_CHAR } from './metrics.js';
+
+// Two built-in PDF font families: 'helv' (Helvetica, the default) and 'times' (Times, a serif).
+const FAMILIES = {
+  helv: { regular: HELVETICA, bold: HELVETICA_BOLD, pdf: ['F1', 'F2'], svg: '' },
+  times: { regular: TIMES, bold: TIMES_BOLD, pdf: ['F3', 'F4'], svg: ' font-family="Times New Roman, Times, serif"' },
+};
+const familyOf = name => FAMILIES[name] || FAMILIES.helv;
 
 export const A4 = Object.freeze({ width: 595.28, height: 841.89 });
 
@@ -40,22 +47,23 @@ export function displayText(input) {
   return encodeWinAnsi(input).map(c => String.fromCharCode(c >= 0x80 && c <= 0x9f ? WIN_TO_UNI.get(c) ?? 0x3f : c)).join('');
 }
 
-function widthOfCodes(codes, size, bold, tracking = 0) {
-  const table = bold ? HELVETICA_BOLD : HELVETICA;
+function widthOfCodes(codes, size, bold, tracking = 0, family = 'helv') {
+  const f = familyOf(family);
+  const table = bold ? f.bold : f.regular;
   let units = 0;
   for (const c of codes) units += c >= FIRST_CHAR && c <= LAST_CHAR ? table[c - FIRST_CHAR] || 556 : 556;
   return (units * size) / 1000 + (codes.length > 1 ? tracking * (codes.length - 1) : 0);
 }
 
-/** Width in points of a string set in Helvetica. */
-export function textWidth(str, size, bold = false, tracking = 0) {
-  return widthOfCodes(encodeWinAnsi(str), size, bold, tracking);
+/** Width in points of a string set in Helvetica (or Times with family 'times'). */
+export function textWidth(str, size, bold = false, tracking = 0, family = 'helv') {
+  return widthOfCodes(encodeWinAnsi(str), size, bold, tracking, family);
 }
 
 /** Break text into lines no wider than maxWidth (honours line breaks, splits very long words). */
-export function wrapText(str, size, bold, maxWidth) {
+export function wrapText(str, size, bold, maxWidth, family = 'helv') {
   const lines = [];
-  const fits = s => textWidth(s, size, bold) <= maxWidth;
+  const fits = s => textWidth(s, size, bold, 0, family) <= maxWidth;
   for (const para of String(str ?? '').split(/\r?\n/)) {
     let line = '';
     for (let word of para.split(' ')) {
@@ -77,13 +85,13 @@ export function wrapText(str, size, bold, maxWidth) {
 }
 
 /** Shorten text with an ellipsis so it fits maxWidth. */
-export function fitText(str, size, bold, maxWidth) {
+export function fitText(str, size, bold, maxWidth, family = 'helv') {
   const s = String(str ?? '');
-  if (textWidth(s, size, bold) <= maxWidth) return s;
+  if (textWidth(s, size, bold, 0, family) <= maxWidth) return s;
   let lo = 0, hi = s.length;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
-    if (textWidth(s.slice(0, mid) + '…', size, bold) <= maxWidth) lo = mid; else hi = mid - 1;
+    if (textWidth(s.slice(0, mid) + '…', size, bold, 0, family) <= maxWidth) lo = mid; else hi = mid - 1;
   }
   return s.slice(0, lo).trimEnd() + '…';
 }
@@ -122,9 +130,12 @@ export class LayoutDoc {
   /** y is the text baseline. Returns the width drawn. */
   text(str, x, y, o = {}) {
     const s = String(str ?? '');
-    const op = { t: 'text', str: s, x, y, size: o.size ?? 10, bold: !!o.bold, color: o.color ?? '#000000', align: o.align ?? 'left', tracking: o.tracking ?? 0 };
+    const op = {
+      t: 'text', str: s, x, y, size: o.size ?? 10, bold: !!o.bold, color: o.color ?? '#000000',
+      align: o.align ?? 'left', tracking: o.tracking ?? 0, family: o.family === 'times' ? 'times' : 'helv',
+    };
     if (s) this.page.ops.push(op);
-    return s ? textWidth(s, op.size, op.bold, op.tracking) : 0;
+    return s ? textWidth(s, op.size, op.bold, op.tracking, op.family) : 0;
   }
   rect(x, y, w, h, o = {}) {
     if (!o.fill && !o.stroke) return;
@@ -204,9 +215,9 @@ function pageContent(page, H, imageNames) {
     if (op.t === 'text') {
       const codes = encodeWinAnsi(op.str);
       if (!codes.length) continue;
-      const w = widthOfCodes(codes, op.size, op.bold, op.tracking);
+      const w = widthOfCodes(codes, op.size, op.bold, op.tracking, op.family);
       const x = op.align === 'right' ? op.x - w : op.align === 'center' ? op.x - w / 2 : op.x;
-      out.push(`BT /${op.bold ? 'F2' : 'F1'} ${num(op.size)} Tf ${pdfColor(op.color)} rg ${num(op.tracking)} Tc 1 0 0 1 ${num(x)} ${num(H - op.y)} Tm ${pdfString(codes)} Tj ET`);
+      out.push(`BT /${familyOf(op.family).pdf[op.bold ? 1 : 0]} ${num(op.size)} Tf ${pdfColor(op.color)} rg ${num(op.tracking)} Tc 1 0 0 1 ${num(x)} ${num(H - op.y)} Tm ${pdfString(codes)} Tj ET`);
     } else if (op.t === 'rect') {
       const y = H - op.y - op.h;
       const r = Math.max(0, Math.min(op.r, op.w / 2, op.h / 2));
@@ -240,6 +251,7 @@ export function toPdf(doc, meta = {}) {
   const set = (id, ...parts) => { objects[id] = parts; };
 
   const catalogId = alloc(), pagesId = alloc(), fontRegular = alloc(), fontBold = alloc(), infoId = alloc();
+  const timesRegular = alloc(), timesBold = alloc();
 
   // Only JPEG images are embedded (the app converts logos to JPEG when they're added).
   const images = [];
@@ -255,6 +267,8 @@ export function toPdf(doc, meta = {}) {
   const font = (base, widths) => `<< /Type /Font /Subtype /Type1 /BaseFont /${base} /Encoding /WinAnsiEncoding /FirstChar ${FIRST_CHAR} /LastChar ${LAST_CHAR} /Widths [${widths.join(' ')}] >>`;
   set(fontRegular, font('Helvetica', HELVETICA));
   set(fontBold, font('Helvetica-Bold', HELVETICA_BOLD));
+  set(timesRegular, font('Times-Roman', TIMES));
+  set(timesBold, font('Times-Bold', TIMES_BOLD));
   set(infoId, `<< /Title ${pdfTextString(meta.title || 'Invoice')} /Author ${pdfTextString(meta.author || '')} /Creator (Invoices) /Producer (Invoices app) /CreationDate (${pdfDate()}) >>`);
 
   for (const im of images) {
@@ -270,7 +284,7 @@ export function toPdf(doc, meta = {}) {
     const ids = pageIds[i];
     const body = pageContent(page, doc.height, imageNames);
     const content = latin1Bytes(s === 1 ? body : `q ${num(s)} 0 0 ${num(s)} 0 0 cm\n${body}\nQ`);
-    set(ids.page, `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${num(doc.width * s)} ${num(doc.height * s)}] /Resources << /Font << /F1 ${fontRegular} 0 R /F2 ${fontBold} 0 R >> ${xobjects}/ProcSet [/PDF /Text /ImageC] >> /Contents ${ids.content} 0 R >>`);
+    set(ids.page, `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${num(doc.width * s)} ${num(doc.height * s)}] /Resources << /Font << /F1 ${fontRegular} 0 R /F2 ${fontBold} 0 R /F3 ${timesRegular} 0 R /F4 ${timesBold} 0 R >> ${xobjects}/ProcSet [/PDF /Text /ImageC] >> /Contents ${ids.content} 0 R >>`);
     set(ids.content, `<< /Length ${content.length} >>\nstream\n`, content, '\nendstream');
   });
 
@@ -319,13 +333,13 @@ export function toSvg(doc, index = 0) {
       let x = op.x, anchor = '';
       if (op.align !== 'left') {
         if (op.tracking) {
-          const w = textWidth(op.str, op.size, op.bold, op.tracking);
+          const w = textWidth(op.str, op.size, op.bold, op.tracking, op.family);
           x = op.align === 'right' ? op.x - w : op.x - w / 2;
         } else {
           anchor = op.align === 'right' ? ' text-anchor="end"' : ' text-anchor="middle"';
         }
       }
-      out.push(`<text x="${r2(x)}" y="${r2(op.y)}" font-size="${op.size}"${op.bold ? ' font-weight="700"' : ''} fill="${op.color}"${anchor}${op.tracking ? ` letter-spacing="${op.tracking}"` : ''}>${xml(displayText(op.str))}</text>`);
+      out.push(`<text x="${r2(x)}" y="${r2(op.y)}"${familyOf(op.family).svg} font-size="${op.size}"${op.bold ? ' font-weight="700"' : ''} fill="${op.color}"${anchor}${op.tracking ? ` letter-spacing="${op.tracking}"` : ''}>${xml(displayText(op.str))}</text>`);
     } else if (op.t === 'rect') {
       const r = Math.max(0, Math.min(op.r, op.w / 2, op.h / 2));
       out.push(`<rect x="${r2(op.x)}" y="${r2(op.y)}" width="${r2(op.w)}" height="${r2(op.h)}"${r ? ` rx="${r2(r)}"` : ''} fill="${op.fill || 'none'}"${op.stroke ? ` stroke="${op.stroke}" stroke-width="${op.lw}"` : ''}/>`);

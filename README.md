@@ -2,11 +2,18 @@
 
 A small iPhone web app for UK day-rate invoicing. Add it to your Home Screen from Safari and it works like an app, offline.
 
-- Pick a client, tap the days you worked on a calendar, add expenses such as mileage, and the totals (and VAT, if you're registered) work themselves out.
+- Pick a client, tap the days you worked on a calendar, add expenses such as mileage, and the totals (and VAT, if you're registered) work themselves out. Each client can have a weekday and a weekend rate; half days are charged at half the rate, and days can carry a branch or place.
 - Makes a one-page A4 PDF invoice on the phone and opens the share sheet, so you can send it from Mail or WhatsApp or save it to Files.
 - UK style: pounds sterling, DD/MM/YYYY dates, sort code and account number, VAT registration number and VAT column, Companies House details in the footer, and optional late payment wording.
-- Three invoice styles (Classic, Modern, Minimal), with your own colour and logo.
-- Tracks drafts, sent, overdue and paid invoices, with a running total for the UK tax year.
+- Six invoice styles (Bilal, Classic, Modern, Minimal, Elegant, Boxed) that you can rename, chosen per client or per invoice, with your own colour and logo.
+- Log each day as you work it: one tap adds it to that client's invoice for the month, ready to send at month end, and can log the journey too.
+- Sends each invoice with a covering email you can edit first. The wording for invoices, reminders, statements and credit notes is saved in Settings, and fill-ins such as [their name] and [total] complete themselves.
+- Tracks drafts, sent, overdue and paid invoices. Overdue invoices get a polite payment reminder, sent with the invoice attached.
+- Credit notes to cancel or reduce an invoice, with their own numbers, and statements of account for any client.
+- A mileage log at HMRC's approved rates (45p a mile for the first 10,000 business miles in the tax year, then 25p), and expenses with a photo of the receipt.
+- Starts next month's invoice for a client in one tap.
+- A year summary of income, mileage and expenses (UK tax year, or a year starting in any month), with spreadsheets and a receipts PDF for your accountant.
+- An optional lock: Face ID or a PIN.
 
 ## Privacy
 

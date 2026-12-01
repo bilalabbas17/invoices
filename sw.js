@@ -2,7 +2,7 @@
 // It only caches the app's own files. Your clients, invoices and bank details are never sent anywhere.
 // When the app is updated, bump VERSION so phones fetch the new files.
 
-const VERSION = '1.1.0';
+const VERSION = '1.4.0';
 const CACHE = `invoices-${VERSION}`;
 const FILES = [
   './',
@@ -13,6 +13,10 @@ const FILES = [
   './js/store.js',
   './js/format.js',
   './js/invoice.js',
+  './js/summary.js',
+  './js/messages.js',
+  './js/records.js',
+  './js/files.js',
   './js/pdf.js',
   './js/metrics.js',
   './js/templates.js',
@@ -23,7 +27,8 @@ const FILES = [
 ];
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(FILES)).then(() => self.skipWaiting()));
+  // cache: 'reload' skips the browser's own cache, so an update never mixes new files with old ones.
+  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', event => {
