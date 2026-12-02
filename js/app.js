@@ -14,12 +14,12 @@ import {
 } from './invoice.js';
 import { yearStartFor, yearRange, yearsWithData, summarise, invoicesCsv } from './summary.js';
 import { MESSAGE_USES, FILL_INS, isBuiltInMessage, defaultMessage, startingMessage, messageValues, fillMessage, greetingName } from './messages.js';
-import { VEHICLES, tripMiles, mileageYear, mileageCsv, EXPENSE_CATEGORIES, expensePence, expenseVatPence, expensesYear, expensesCsv } from './records.js';
+import { VEHICLES, tripMiles, mileageYear, mileageForRange, mileageCsv, EXPENSE_CATEGORIES, expensePence, expenseVatPence, expensesYear, expensesCsv, csvFrom } from './records.js';
 import { putFile, getFile, deleteFile, allFiles, clearFiles, blobToDataUrl, dataUrlToBlob, preparePhoto } from './files.js';
 import { renderInvoice, renderStatement, renderReceipts, TEMPLATES, TEMPLATE_LIST, templateName } from './templates.js';
 import { toPdf, toSvg } from './pdf.js';
 
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 const currencySymbol = () => '£'; // UK only: everything is in pounds sterling
 
 // ---------------------------------------------------------------------------------------------
@@ -159,7 +159,7 @@ const ICONS = {
   faceid: '<path d="M4 8.5V6.5A2.5 2.5 0 0 1 6.5 4h2M15.5 4h2A2.5 2.5 0 0 1 20 6.5v2M20 15.5v2a2.5 2.5 0 0 1-2.5 2.5h-2M8.5 20h-2A2.5 2.5 0 0 1 4 17.5v-2"/><path d="M9 9.5v1.2M15 9.5v1.2M12.2 9.5v3.6h-1"/><path d="M9.5 15.5a3.6 3.6 0 0 0 5 0"/>',
 };
 function icon(name, cls = '') {
-  return raw(`<svg class="icon${cls ? ` ${cls}` : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`);
+  return raw(`<svg class="icon${cls ? ` ${cls}` : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name === 'diary' ? 'calendar' : name] || ''}</svg>`);
 }
 const chip = status => html`<span class="chip chip-${status}">${STATUS_LABELS[status]}</span>`;
 
@@ -214,7 +214,8 @@ function resolveView({ parts, params }) {
   if (!a || a === 'invoices') return InvoicesView();
   if (a === 'invoice' && b === 'new') return EditorView(null, params);
   if (a === 'invoice' && b && c === 'edit') return EditorView(b, params);
-  if (a === 'invoice' && b) return DetailView(b);
+  if (a === 'invoice' && b) return DetailView(b, params);
+  if (a === 'diary') return DiaryView(params);
   if (a === 'clients') return ClientsView();
   if (a === 'client' && b) return ClientView(b === 'new' ? null : b, params);
   if (a === 'summary') return SummaryView(params);
@@ -256,7 +257,7 @@ function backLink(path, label) {
   return html`<a class="appbar-btn back" href="#/${path}">${icon('back')}<span>${label}</span></a>`;
 }
 function tabbar(active) {
-  const tabs = [['invoices', 'Invoices'], ['clients', 'Clients'], ['summary', 'Summary'], ['settings', 'Settings']];
+  const tabs = [['invoices', 'Invoices'], ['diary', 'Diary'], ['clients', 'Clients'], ['summary', 'Summary'], ['settings', 'Settings']];
   return html`<nav class="tabbar" aria-label="Sections"><div class="tabbar-inner">${tabs.map(([path, label]) =>
     html`<a class="tab" href="#/${path}"${attr('aria-current="page"', active === path)}>${icon(path)}<span>${label}</span></a>`)}</div></nav>`;
 }
@@ -303,6 +304,7 @@ function InvoicesView() {
       <div class="callout-body"><strong>This is example data</strong><p>Clear it when you’re ready to add your own details and clients.</p></div>
       <button type="button" class="btn small" id="clear-example">Clear</button>
     </aside>` : ''}
+    ${monthEndNudge()}
     ${setupCard()}
     ${backupReminder()}
     ${logDayCard()}
@@ -335,6 +337,17 @@ function InvoicesView() {
       logDate?.addEventListener('change', () => {
         if (!logDate.value) logDate.value = todayISO();
         view.querySelector('#logday-text').textContent = dayLabel(logDate.value);
+        view.querySelector('#logday-booked').innerHTML = bookedRowsHtml(logDate.value).s ?? '';
+      });
+      view.querySelector('.logday')?.addEventListener('click', e => {
+        const b = e.target.closest('[data-log-booking]');
+        const booking = b && state.bookings.find(x => x.id === b.dataset.logBooking);
+        if (booking) logBooking(booking);
+      });
+      view.querySelector('#hide-nudge')?.addEventListener('click', () => {
+        state.meta.hideNudge = todayISO().slice(0, 7);
+        persist();
+        render({ keepScroll: true });
       });
       view.querySelectorAll('[data-log]').forEach(b => b.addEventListener('click', () => {
         const client = clientById(b.dataset.log);
@@ -953,7 +966,7 @@ function calendarHtml(year, month, picked, existing) {
 // ---------------------------------------------------------------------------------------------
 // Invoice detail: preview, share, status
 
-function DetailView(id) {
+function DetailView(id, params = new URLSearchParams()) {
   const inv = invoiceById(id);
   if (!inv) return NotFoundView();
   freshenDates(inv);
@@ -1103,6 +1116,10 @@ function DetailView(id) {
       $('#mark-unpaid')?.addEventListener('click', () => { setStatus(inv, 'sent'); render({ keepScroll: true }); toast('Marked as unpaid'); });
       $('#next-month')?.addEventListener('click', () => startNextMonth(inv));
       $('#credit-note')?.addEventListener('click', () => startCreditNote(inv));
+      if (params.get('send') === '1') {
+        replaceRoute(`invoice/${inv.id}`);
+        if (pdf) $('#share').click();
+      }
       $('#duplicate')?.addEventListener('click', () => duplicateInvoice(inv));
       $('#delete').addEventListener('click', () => deleteInvoice(inv));
     },
@@ -1247,11 +1264,15 @@ function ClientView(id, params) {
     id: uid(), name: '', contactName: '', email: '', address: '',
     dayRate: '', description: s.defaultDescription || 'Day rate', weekendRate: '', weekendDescription: '',
     termsDays: null, template: '', bankId: null, chargeVat: true, reference: '', notes: '', fromAddress: '', greetName: '',
+    milesEachWay: '', placeMiles: [],
   };
   const ret = params.get('return');
   const invoiceCount = existing ? state.invoices.filter(i => i.clientId === c.id).length : 0;
   let chosenStyle = c.template || '';
   const styleLabel = () => (chosenStyle ? styleName(chosenStyle) : `Your default (${styleName(s.template)})`);
+  const savedPlaces = (c.placeMiles || []).filter(p => String(p.place || '').trim());
+  // Branches you've logged days at for this client, offered with one tap.
+  const unsavedPlaces = () => recentPlaces(c.id).filter(p => !savedPlaces.some(x => x.place.trim().toLowerCase() === p.toLowerCase()));
 
   const body = html`
     <section class="group">
@@ -1272,6 +1293,15 @@ function ClientView(id, params) {
       <label class="field"><span class="field-label">Weekday wording on the invoice</span><input id="c-desc" value="${c.description || ''}" autocomplete="off" placeholder="e.g. Full Weekday"></label>
       <label class="field"><span class="field-label">Weekend wording on the invoice</span><input id="c-wdesc" value="${c.weekendDescription || ''}" autocomplete="off" placeholder="Same as weekday, e.g. Full Day Weekend"></label>
       <div class="rate-preview" id="c-preview" aria-live="polite"></div>
+    </section>
+
+    <h2 class="section-title" id="sec-mileage">Mileage</h2>
+    <p class="section-note">When you log a day here and tick “I drove there”, these miles fill themselves in. You can still change them each time.</p>
+    <section class="group">
+      <label class="field"><span class="field-label">Miles each way from ${homePlace()}</span><input id="c-miles" inputmode="decimal" value="${numInput(c.milesEachWay)}" placeholder="e.g. 12" autocomplete="off"></label>
+      <div id="c-places">${savedPlaces.map(p => placeRowHtml(p.place, p.miles))}</div>
+      ${unsavedPlaces().length ? html`<div class="quick-fill" id="c-place-suggest" role="group" aria-label="Branches you've used">${unsavedPlaces().map(p => html`<button type="button" class="chip-btn" data-place-suggest="${p}">${icon('plus')}${p}</button>`)}</div>` : ''}
+      <button type="button" class="row action" id="c-add-place">${icon('plus')}<span class="row-main"><span class="row-title">Add a branch with its own distance</span></span></button>
     </section>
 
     <h2 class="section-title">Invoice defaults</h2>
@@ -1317,6 +1347,23 @@ function ClientView(id, params) {
       };
       preview();
       for (const sel of ['#c-rate', '#c-wrate', '#c-desc', '#c-wdesc']) $(sel).addEventListener('input', preview);
+      // Branch distances: add, fill in from a suggestion, or remove.
+      const addPlace = (name = '') => {
+        $('#c-places').insertAdjacentHTML('beforeend', placeRowHtml(name, '').s);
+        const row = $('#c-places').lastElementChild;
+        row.querySelector(name ? '[data-place-miles]' : '[data-place-name]').focus();
+      };
+      $('#c-add-place').addEventListener('click', () => addPlace());
+      $('#c-place-suggest')?.addEventListener('click', e => {
+        const b = e.target.closest('[data-place-suggest]');
+        if (!b) return;
+        addPlace(b.dataset.placeSuggest);
+        b.remove();
+      });
+      $('#c-places').addEventListener('click', e => {
+        const b = e.target.closest('[data-place-remove]');
+        if (b) b.closest('[data-place-row]').remove();
+      });
       $('#c-style').addEventListener('click', () => openStylePicker({
         title: 'Style for this client', current: chosenStyle, vm: sampleViewModel(), withDefault: true,
         onPick: picked => { chosenStyle = picked; $('#c-style-name').textContent = styleLabel(); },
@@ -1341,6 +1388,10 @@ function ClientView(id, params) {
           reference: $('#c-ref').value.trim(),
           notes: $('#c-notes').value.trim(),
           fromAddress: $('#c-from').value.trim(),
+          milesEachWay: $('#c-miles').value.trim() === '' ? '' : parseAmount($('#c-miles').value),
+          placeMiles: [...root.querySelectorAll('[data-place-row]')]
+            .map(r => ({ place: r.querySelector('[data-place-name]').value.trim(), miles: parseAmount(r.querySelector('[data-place-miles]').value) }))
+            .filter(p => p.place && p.miles > 0),
         });
         if (existing) Object.assign(existing, c); else state.clients.push(c);
         persist();
@@ -1774,7 +1825,9 @@ function logDayCard() {
       <h2>${hasClients ? 'Log a day worked' : 'Log your work'}</h2>
       <label class="logday-date">${icon('calendar')}<span id="logday-text">Today</span><input type="date" id="logday-date" value="${todayISO()}" aria-label="Date"></label>
     </div>
+    <div id="logday-booked">${bookedRowsHtml(todayISO())}</div>
     ${hasClients ? html`<div class="logday-clients">${clientsByRecent().map(c => html`<button type="button" class="logday-client" data-log="${c.id}" aria-label="Log a day for ${c.name}">${icon('plus')}<span>${c.name}</span></button>`)}</div>` : ''}
+    ${(() => { const missed = notLogged().filter(b => b.date < todayISO()); return missed.length ? html`<a class="logday-missed" href="#/diary">${icon('warn')}${plural(missed.length, 'booked day')} not logged yet</a>` : ''; })()}
     <div class="logday-more">
       <button type="button" class="logday-extra" id="log-trip">${icon('car')}<span>Mileage</span></button>
       <button type="button" class="logday-extra" id="log-expense">${icon('receipt')}<span>Expense</span></button>
@@ -1782,31 +1835,31 @@ function logDayCard() {
   </section>`;
 }
 
-function openLogDaySheet(client, iso) {
+function openLogDaySheet(client, iso, preset = {}) {
   const s = state.settings;
-  let half = false;
+  let half = !!preset.half;
   const target = draftForDay(client, iso);
   // Catch the day being logged twice, on this draft or on an invoice already made for this client.
   const dupe = state.invoices.find(i => !isCredit(i) && i.clientId === client.id && i.lines.some(l => l.date === iso));
-  const places = recentPlaces(client.id);
-  const lastTrip = lastTripTo('', client.id);
-  let suggestedTo = lastTrip?.to || ''; // where the suggested miles came from
+  const places = placesFor(client);
+  const first = milesSuggestion(client, preset.place || ''); // from the client page, or the last time you drove there
+  let suggestedTo = first?.to || ''; // where the suggested miles are to
   let milesTyped = false;
   const { el } = openSheet(html`
     <div class="sheet-head"><button type="button" class="link-btn" data-close>Cancel</button><h2>${dayLabel(iso, true)}</h2><span></span></div>
     <p class="sheet-note"><b>${client.name}</b></p>
     <section class="group">
       <div class="field"><span class="field-label">Worked</span>
-        <div class="seg" id="l-len" role="group" aria-label="Day length"><button type="button" data-half="0" aria-pressed="true">Full day</button><button type="button" data-half="1" aria-pressed="false">Half day</button></div>
+        <div class="seg" id="l-len" role="group" aria-label="Day length"><button type="button" data-half="0" aria-pressed="${String(!half)}">Full day</button><button type="button" data-half="1" aria-pressed="${String(half)}">Half day</button></div>
       </div>
-      <label class="field"><span class="field-label">Branch or place (optional)</span><input id="l-loc" placeholder="e.g. JL, Sutton" autocomplete="off" autocapitalize="words"></label>
-      ${places.length ? html`<div class="quick-fill" id="l-places" role="group" aria-label="Places you've used before">${places.map(p => html`<button type="button" class="chip-btn" data-place="${p}" aria-pressed="false">${p}</button>`)}</div>` : ''}
+      <label class="field"><span class="field-label">Branch or place (optional)</span><input id="l-loc" value="${preset.place || ''}" placeholder="e.g. JL, Sutton" autocomplete="off" autocapitalize="words"></label>
+      ${places.length ? html`<div class="quick-fill" id="l-places" role="group" aria-label="Places you've used before">${places.map(p => html`<button type="button" class="chip-btn" data-place="${p}" aria-pressed="${String(p === preset.place)}">${p}</button>`)}</div>` : ''}
     </section>
     <section class="group">
-      ${toggleRow('l-drove', 'I drove there', !!lastTrip, 'Adds the journey to your mileage log')}
-      <div class="field-row" id="l-trip"${attr('hidden', !lastTrip)}>
-        <label class="field"><span class="field-label">Miles each way</span><input id="l-miles" inputmode="decimal" value="${lastTrip ? numInput(lastTrip.miles) : ''}" placeholder="0" autocomplete="off"></label>
-        <label class="field"><span class="field-label">Journey</span><select id="l-return"><option value="1">Return</option><option value="0"${attr('selected', lastTrip && !lastTrip.returnTrip)}>One way</option></select></label>
+      ${toggleRow('l-drove', 'I drove there', !!first, 'Adds the journey to your mileage log')}
+      <div class="field-row" id="l-trip"${attr('hidden', !first)}>
+        <label class="field"><span class="field-label">Miles each way</span><input id="l-miles" inputmode="decimal" value="${first ? numInput(first.miles) : ''}" placeholder="0" autocomplete="off"></label>
+        <label class="field"><span class="field-label">Journey</span><select id="l-return"><option value="1">Return</option><option value="0"${attr('selected', first?.returnTrip === false)}>One way</option></select></label>
       </div>
     </section>
     <div class="days-summary" id="l-preview"></div>
@@ -1825,11 +1878,10 @@ function openLogDaySheet(client, iso) {
   // Picking a place fills in the miles from the last time you drove there.
   const suggestMiles = () => {
     if (milesTyped) return;
-    // A place you've driven to before fills in its miles; a new place leaves them for you to type.
-    const place = $('#l-loc').value.trim();
-    const t = place ? lastTripTo(place) : lastTrip;
+    // The branch's distance from the client page, a place you've driven to before, or the client's usual distance.
+    const t = milesSuggestion(client, $('#l-loc').value);
     $('#l-miles').value = t ? numInput(t.miles) : '';
-    if (t) $('#l-return').value = t.returnTrip ? '1' : '0';
+    if (t && t.returnTrip !== undefined) $('#l-return').value = t.returnTrip ? '1' : '0';
     suggestedTo = t?.to || '';
   };
   draw();
@@ -1851,6 +1903,7 @@ function openLogDaySheet(client, iso) {
   });
   $('#l-drove').addEventListener('change', e => {
     $('#l-trip').hidden = !e.target.checked;
+    if (e.target.checked && !$('#l-miles').value) suggestMiles();
     if (e.target.checked && !$('#l-miles').value) $('#l-miles').focus();
     draw();
   });
@@ -2013,18 +2066,19 @@ async function receiptFilesFor(inv) {
 const safeName = s => String(s).replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ').trim();
 
 /** A file that took a moment to make is offered with a button, because sharing has to start from a tap. */
-function offerFile(file, { title = 'Ready', note = '', onDone = null } = {}) {
-  const sharable = canShare(file);
+function offerFile(fileOrFiles, { title = 'Ready', note = '', onDone = null } = {}) {
+  const files = Array.isArray(fileOrFiles) ? fileOrFiles : [fileOrFiles];
+  const sharable = !!navigator.canShare?.({ files });
   const { el } = openSheet(html`
     <div class="sheet-head"><button type="button" class="link-btn" data-close>Close</button><h2>${title}</h2><span></span></div>
-    <p class="attach-line center">${icon('attach')}<span>${file.name}</span></p>
+    <div class="file-list">${files.map(f => html`<p class="attach-line">${icon('attach')}<span>${f.name}</span></p>`)}</div>
     ${note ? html`<p class="sheet-note">${note}</p>` : ''}
-    <button type="button" class="btn primary block" id="f-share">${icon(sharable ? 'share' : 'download')}${sharable ? 'Share' : 'Download'}</button>`, { label: title });
+    <button type="button" class="btn primary block" id="f-share">${icon(sharable ? 'share' : 'download')}${sharable ? (files.length > 1 ? 'Share all' : 'Share') : 'Download'}</button>`, { label: title });
   el.querySelector('#f-share').addEventListener('click', async () => {
     if (sharable) {
-      try { await navigator.share({ files: [file] }); } catch (err) { if (err?.name !== 'AbortError') downloadFile(file); else return; }
+      try { await navigator.share({ files }); } catch (err) { if (err?.name !== 'AbortError') files.forEach(downloadFile); else return; }
     } else {
-      downloadFile(file);
+      files.forEach(downloadFile);
     }
     closeSheet();
     onDone?.();
@@ -2265,13 +2319,52 @@ function recentDestinations() {
   }
   return [...seen.values()].slice(0, 8);
 }
+function placeRowHtml(name, miles) {
+  return html`<div class="place-row" data-place-row>
+    <label class="field"><span class="field-label">Branch or place</span><input data-place-name value="${name}" placeholder="e.g. Sutton" autocomplete="off" autocapitalize="words"></label>
+    <label class="field"><span class="field-label">Miles each way</span><input data-place-miles inputmode="decimal" value="${numInput(miles)}" placeholder="0" autocomplete="off"></label>
+    <button type="button" class="place-remove" data-place-remove aria-label="Remove this branch">${icon('close')}</button>
+  </div>`;
+}
+/** Miles each way saved on the client page: for that branch if it has its own distance, or (with no place) the usual one. */
+function savedMiles(client, place = '') {
+  if (!client) return null;
+  const p = String(place || '').trim().toLowerCase();
+  if (p) {
+    const branch = (client.placeMiles || []).find(x => String(x.place || '').trim().toLowerCase() === p);
+    return branch && Number(branch.miles) > 0 ? { miles: Number(branch.miles), to: branch.place.trim() } : null;
+  }
+  return Number(client.milesEachWay) > 0 ? { miles: Number(client.milesEachWay), to: client.name } : null;
+}
+/**
+ * The miles each way to suggest for a journey, best first: the branch's distance from the client page,
+ * your last journey to that place, the client's usual distance, then your last journey for that client.
+ */
+function milesSuggestion(client, place = '') {
+  const p = String(place || '').trim();
+  const branch = p ? savedMiles(client, p) : null;
+  if (branch) return branch;
+  const last = p ? lastTripTo(p) : null;
+  if (last) return { miles: Number(last.miles) || 0, to: last.to, returnTrip: last.returnTrip };
+  const usual = savedMiles(client, '');
+  if (usual) return { ...usual, to: p || usual.to };
+  const lastForClient = !p && client ? lastTripTo('', client.id) : null;
+  return lastForClient ? { miles: Number(lastForClient.miles) || 0, to: lastForClient.to, returnTrip: lastForClient.returnTrip } : null;
+}
+/** Places for one-tap choices: the client's saved branches, places on their invoices, then where you've driven for them. */
+function placesFor(client) {
+  const drivenTo = client ? tripsNewestFirst().filter(t => t.clientId === client.id).map(t => String(t.to || '').trim()) : [];
+  const all = [...(client?.placeMiles || []).map(x => String(x.place || '').trim()), ...recentPlaces(client?.id), ...drivenTo]
+    .filter(p => p && p.toLowerCase() !== String(client?.name || '').trim().toLowerCase());
+  return [...new Map(all.map(p => [p.toLowerCase(), p])).values()].slice(0, 10);
+}
 const clientOptions = selected => html`<option value=""${attr('selected', !selected)}>None</option>${sortedClients().map(c => html`<option value="${c.id}"${attr('selected', c.id === selected)}>${c.name}</option>`)}`;
 
 function openTripSheet({ trip = null, date = todayISO(), clientId = null, to = '' } = {}) {
   const t = trip ? { ...trip } : { id: uid(), date, from: homePlace(), to, miles: '', returnTrip: true, purpose: '', clientId, createdAt: Date.now() };
   if (!trip) {
-    const last = lastTripTo(to, clientId);
-    if (last) Object.assign(t, { miles: last.miles, returnTrip: last.returnTrip, to: t.to || last.to });
+    const hint = milesSuggestion(clientById(clientId), to);
+    if (hint) Object.assign(t, { miles: hint.miles, returnTrip: hint.returnTrip ?? true, to: t.to || hint.to });
   }
   const vehicle = state.settings.mileage?.vehicle || 'car';
   const places = recentDestinations();
@@ -2313,9 +2406,11 @@ function openTripSheet({ trip = null, date = todayISO(), clientId = null, to = '
   draw();
   const suggest = () => {
     if (milesTyped) return;
-    const last = lastTripTo($('#t-to').value);
-    $('#t-miles').value = last ? numInput(last.miles) : '';
-    if (last) $('#t-return').value = last.returnTrip ? '1' : '0';
+    const client = clientById($('#t-client').value);
+    const hint = milesSuggestion(client, $('#t-to').value);
+    $('#t-miles').value = hint ? numInput(hint.miles) : '';
+    if (hint && hint.returnTrip !== undefined) $('#t-return').value = hint.returnTrip ? '1' : '0';
+    if (hint && !$('#t-to').value.trim()) $('#t-to').value = hint.to;
   };
   $('#t-places')?.addEventListener('click', e => {
     const b = e.target.closest('[data-place]');
@@ -2327,7 +2422,8 @@ function openTripSheet({ trip = null, date = todayISO(), clientId = null, to = '
   });
   $('#t-to').addEventListener('input', () => { suggest(); draw(); });
   $('#t-miles').addEventListener('input', () => { milesTyped = true; draw(); });
-  for (const sel of ['#t-date', '#t-return', '#t-client']) $(sel).addEventListener('change', draw);
+  for (const sel of ['#t-date', '#t-return']) $(sel).addEventListener('change', draw);
+  $('#t-client').addEventListener('change', () => { suggest(); draw(); });
   $('#t-save').addEventListener('click', () => {
     const c = current();
     if (!(c.miles > 0)) { $('#t-miles').focus(); toast('Add the miles'); return; }
@@ -2536,6 +2632,7 @@ function SummaryView(params) {
     mount(view) {
       view.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => navigate(`summary?view=${b.dataset.view}`)));
       view.querySelectorAll('[data-year]').forEach(b => b.addEventListener('click', () => navigate(`summary?view=${which}&year=${b.dataset.year}`)));
+      view.querySelector('[data-year-pack]')?.addEventListener('click', () => buildYearPack(part.range));
       part.mount?.(view);
     },
   };
@@ -2568,6 +2665,7 @@ function incomePart(params) {
   const sm = summarise(state, range);
   const peak = Math.max(1, ...sm.months.map(m => m.invoiced));
   return {
+    range,
     body: html`
       ${yearChips(years, range)}
       <section class="summary four" aria-label="${range.label} totals">
@@ -2590,6 +2688,7 @@ function incomePart(params) {
       </div>`)}</section>` : html`<p class="empty-line">Nothing sent in ${range.label} yet.</p>`}
       <h2 class="section-title">For your accountant</h2>
       <section class="group">
+        ${yearPackRow(range)}
         <button type="button" class="row action" id="export-csv">${icon('download')}<span class="row-main"><span class="row-title">Export ${range.label} as a spreadsheet</span><span class="row-sub">Every invoice and credit note with its dates, status, net, VAT and total</span></span></button>
         <label class="field"><span class="field-label">My year runs from</span><select id="year-start">
           <option value="tax"${attr('selected', yearStart === 'tax')}>6 April (UK tax year)</option>
@@ -2616,6 +2715,7 @@ function mileagePart(params) {
   const clientName = id => clientById(id)?.name || '';
   const months = byMonth([...year.rows].reverse(), r => r.trip.date);
   return {
+    range,
     right: html`<button type="button" class="appbar-btn pill" id="add-trip">${icon('plus')}<span>Add</span></button>`,
     body: html`
       ${yearChips(years, range)}
@@ -2637,6 +2737,7 @@ function mileagePart(params) {
       : html`<div class="empty small">${icon('car', 'big')}<p>No journeys in ${range.label} yet. Add them as you go, or tick “I drove there” when you log a day.</p></div>`}
       <h2 class="section-title">For your accountant</h2>
       <section class="group">
+        ${yearPackRow(range)}
         <button type="button" class="row action" id="export-trips">${icon('download')}<span class="row-main"><span class="row-title">Export the ${range.label} mileage log</span><span class="row-sub">Dates, journeys, reasons, miles and the allowance</span></span></button>
       </section>
       <p class="about">${VEHICLES[vehicle].label}: ${VEHICLES[vehicle].note}. Your vehicle and usual starting point are in Settings.</p>`,
@@ -2659,6 +2760,7 @@ function expensesPart(params) {
   const months = byMonth([...year.list].reverse(), e => e.date);
   const clientName = id => clientById(id)?.name || '';
   return {
+    range,
     right: html`<button type="button" class="appbar-btn pill" id="add-expense">${icon('plus')}<span>Add</span></button>`,
     body: html`
       ${yearChips(years, range)}
@@ -2680,6 +2782,7 @@ function expensesPart(params) {
       : html`<div class="empty small">${icon('receipt', 'big')}<p>No expenses in ${range.label} yet. Tap Add, and take a photo of the receipt.</p></div>`}
       <h2 class="section-title">For your accountant</h2>
       <section class="group">
+        ${yearPackRow(range)}
         <button type="button" class="row action" id="export-expenses">${icon('download')}<span class="row-main"><span class="row-title">Export ${range.label} expenses as a spreadsheet</span><span class="row-sub">Date, what, category, client, amount and VAT</span></span></button>
         <button type="button" class="row action" id="export-receipts"${attr('disabled', !year.withReceipt)}>${icon('receipt')}<span class="row-main"><span class="row-title">All ${range.label} receipt photos as one PDF</span><span class="row-sub">${year.withReceipt ? `${plural(year.withReceipt, 'receipt')}, one to a page with its date and amount` : 'No receipt photos yet'}</span></span></button>
       </section>`,
@@ -2698,22 +2801,10 @@ function expensesPart(params) {
 
 async function exportReceipts(year, range) {
   toast('Putting the receipts together…');
-  const items = [];
-  for (const e of year.list.filter(x => x.receipt)) {
-    const blob = await getFile(e.receipt.id);
-    if (!blob) continue;
-    items.push({
-      caption: `${fmtDateUK(e.date)}   ${e.description || e.category}   ${moneyPence(expensePence(e))}`,
-      sub: [e.category, clientById(e.clientId)?.name, e.vat ? `VAT ${moneyPence(expenseVatPence(e))}` : ''].filter(Boolean).join(' · '),
-      image: { dataUrl: await blobToDataUrl(blob), width: e.receipt.width, height: e.receipt.height },
-    });
-  }
-  if (!items.length) { toast('No receipt photos found for this year'); return; }
-  const title = `Receipts ${range.label}`;
-  const doc = renderReceipts(items, { title });
-  const file = new File([toPdf(doc, { title, author: state.profile.businessName || state.profile.yourName || '' })], `${title.replace(/[/\\]/g, '-')}.pdf`, { type: 'application/pdf' });
+  const file = await receiptsPdfFile(year, range);
   hideToast();
-  offerFile(file, { title: 'Receipts PDF', note: `${plural(items.length, 'receipt')}, one to a page.` });
+  if (!file) { toast('No receipt photos found for this year'); return; }
+  offerFile(file, { title: 'Receipts PDF', note: `${plural(year.withReceipt, 'receipt')}, one to a page.` });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3062,6 +3153,346 @@ function wireSecurity(view) {
   view.querySelector('#s-change-pin')?.addEventListener('click', () =>
     openPinCheck('Enter your current PIN', () => openPinSetup(() => toast('PIN changed'))));
 }
+
+// ---------------------------------------------------------------------------------------------
+// Month end: drafts for work that's finished are ready to send
+
+/** Drafts whose dates have ended (e.g. last month's days), oldest first. */
+function readyToSend(today = todayISO()) {
+  return state.invoices
+    .filter(i => !isCredit(i) && i.status === 'draft' && i.lines.length && calcTotals(i).total > 0)
+    .map(inv => ({ inv, period: periodOf(inv) }))
+    .filter(x => x.period && x.period.to <= today)
+    .sort((a, b) => a.period.to.localeCompare(b.period.to));
+}
+function monthEndNudge() {
+  const today = todayISO();
+  const ready = readyToSend(today);
+  if (!ready.length || state.meta.hideNudge === today.slice(0, 7)) return '';
+  const months = [...new Set(ready.map(x => MONTHS_LONG[parseISO(x.period.to).getMonth()]))];
+  const title = ready.length === 1 ? `Your ${months[0]} invoice is ready to send`
+    : months.length === 1 ? `Your ${months[0]} invoices are ready to send` : 'These invoices are ready to send';
+  return html`<section class="nudge" aria-label="Ready to send">
+    <div class="nudge-head">
+      <span class="nudge-icon">${icon('send')}</span>
+      <h2>${title}</h2>
+      <button type="button" class="callout-close" id="hide-nudge" aria-label="Hide until next month">${icon('close')}</button>
+    </div>
+    <div class="group">${ready.map(({ inv }) => {
+      const t = calcTotals(inv);
+      return html`<div class="row nudge-row">
+        <a class="row-main" href="#/invoice/${inv.id}"><span class="row-title">${clientById(inv.clientId)?.name || 'No client'}</span>
+          <span class="row-sub">${[inv.number, t.days ? plural(t.days, 'day') : '', moneyPence(t.total)].filter(Boolean).join(' · ')}</span></a>
+        <a class="btn small primary" href="#/invoice/${inv.id}?send=1">Send</a>
+      </div>`;
+    })}</div>
+  </section>`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Diary: the days you're booked, and one tap to log a booked day
+
+const bookingsOn = iso => state.bookings.filter(b => b.date === iso && clientById(b.clientId));
+/** A booking is done once that day is on an invoice for that client. */
+const isLogged = b => state.invoices.some(i => !isCredit(i) && i.clientId === b.clientId && i.lines.some(l => l.date === b.date));
+const notLogged = (today = todayISO()) => state.bookings
+  .filter(b => b.date <= today && clientById(b.clientId) && !isLogged(b))
+  .sort((a, b) => b.date.localeCompare(a.date));
+const bookingText = b => [clientById(b.clientId)?.name, b.place, b.half ? 'half day' : ''].filter(Boolean).join(' · ');
+
+/** Bookings for a day, shown on the log card with a button to log each one. */
+function bookedRowsHtml(iso) {
+  const list = bookingsOn(iso);
+  if (!list.length) return '';
+  return html`<div class="logday-booked">${list.map(b => (isLogged(b)
+    ? html`<div class="booked-row done"><span>${icon('check')}${bookingText(b)}</span><span class="booked-state">Logged</span></div>`
+    : html`<button type="button" class="booked-row" data-log-booking="${b.id}"><span>${icon('calendar')}Booked: ${bookingText(b)}</span><span class="booked-go">Log it</span></button>`))}</div>`;
+}
+function logBooking(b) {
+  const client = clientById(b.clientId);
+  if (client) openLogDaySheet(client, b.date, { place: b.place, half: b.half });
+}
+
+function DiaryView(params) {
+  const today = todayISO();
+  const m = /^(\d{4})-(\d{2})$/.exec(params.get('m') || '');
+  const year = m ? Number(m[1]) : Number(today.slice(0, 4));
+  const month = m ? Number(m[2]) - 1 : Number(today.slice(5, 7)) - 1;
+  const missed = notLogged(today).filter(b => b.date < today);
+  // Days still to come; a day already logged is done, so it drops off.
+  const coming = state.bookings.filter(b => b.date >= today && clientById(b.clientId) && !isLogged(b)).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 30);
+  const body = html`
+    <div class="dcal" id="dcal">${diaryCalendarHtml(year, month)}</div>
+    ${missed.length ? html`<h2 class="section-title">Booked but not logged</h2>
+      <section class="group">${missed.map(b => html`<div class="row">
+        <button type="button" class="row-main plain" data-booking="${b.id}"><span class="row-title">${bookingText(b)}</span><span class="row-sub">${dayLabel(b.date, true)}</span></button>
+        <button type="button" class="btn small primary" data-log-booking="${b.id}">Log it</button>
+      </div>`)}</section>` : ''}
+    <h2 class="section-title">Coming up</h2>
+    ${coming.length ? html`<section class="group">${coming.map(b => html`<button type="button" class="row" data-booking="${b.id}">
+      <span class="diary-date"><span class="ld-wd">${WEEKDAYS[parseISO(b.date).getDay()]}</span><span class="ld-day">${parseISO(b.date).getDate()} ${MONTHS[parseISO(b.date).getMonth()]}</span></span>
+      <span class="row-main"><span class="row-title">${clientById(b.clientId)?.name}</span><span class="row-sub">${[b.place, b.half ? 'Half day' : 'Full day', b.note].filter(Boolean).join(' · ')}</span></span>
+      ${icon('chevron', 'chev')}
+    </button>`)}</section>`
+      : html`<p class="empty-line">Nothing booked yet. Tap <b>Book</b> to add the days you’ve agreed.</p>`}
+    <p class="about">On a booked day, the Invoices tab shows it with a <b>Log it</b> button: the client, branch and miles are filled in for you.</p>`;
+  return {
+    title: 'Diary',
+    tab: 'diary',
+    right: html`<button type="button" class="appbar-btn pill" id="add-booking">${icon('plus')}<span>Book</span></button>`,
+    body,
+    mount(view, root) {
+      // New bookings start on today, or on the 1st of the month you're looking at.
+      const shown = toISO(new Date(year, month, 1));
+      root.querySelector('#add-booking').addEventListener('click', () => openBookingSheet({ date: today.slice(0, 7) === shown.slice(0, 7) ? today : shown }));
+      view.querySelector('#dcal').addEventListener('click', e => {
+        const nav = e.target.closest('[data-nav]');
+        if (nav) {
+          const d = new Date(year, month + Number(nav.dataset.nav), 1);
+          navigate(`diary?m=${toISO(d).slice(0, 7)}`);
+          return;
+        }
+        const day = e.target.closest('[data-day]');
+        if (day) openDaySheet(day.dataset.day);
+      });
+      view.querySelectorAll('[data-booking]').forEach(b => b.addEventListener('click', () => {
+        const booking = state.bookings.find(x => x.id === b.dataset.booking);
+        if (booking) openBookingSheet({ booking });
+      }));
+      view.querySelectorAll('[data-log-booking]').forEach(b => b.addEventListener('click', () => {
+        const booking = state.bookings.find(x => x.id === b.dataset.logBooking);
+        if (booking) logBooking(booking);
+      }));
+    },
+  };
+}
+
+/** Days worked for any client, from the invoices (so days logged without a booking still show). */
+function workedOn(iso) {
+  return state.invoices.filter(i => !isCredit(i) && i.lines.some(l => l.date === iso));
+}
+function diaryCalendarHtml(year, month) {
+  const first = new Date(year, month, 1);
+  const offset = (first.getDay() + 6) % 7; // weeks start on Monday
+  const days = new Date(year, month + 1, 0).getDate();
+  const today = todayISO();
+  const cells = [];
+  for (let i = 0; i < offset; i++) cells.push(html`<span class="dcal-pad" aria-hidden="true"></span>`);
+  for (let d = 1; d <= days; d++) {
+    const date = new Date(year, month, d);
+    const iso = toISO(date);
+    const list = bookingsOn(iso);
+    const worked = workedOn(iso);
+    const weekend = date.getDay() === 0 || date.getDay() === 6;
+    const cls = ['dcal-day', iso === today && 'today', weekend && 'weekend', iso < today && 'past'].filter(Boolean).join(' ');
+    const label = [`${WEEKDAYS[date.getDay()]} ${d} ${MONTHS_LONG[month]}`, ...list.map(b => `booked: ${bookingText(b)}${isLogged(b) ? ', logged' : ''}`), !list.length && worked.length ? 'worked' : ''].filter(Boolean).join(', ');
+    cells.push(html`<button type="button" class="${cls}" data-day="${iso}" aria-label="${label}">
+      <span class="dcal-n">${d}</span>
+      ${list.slice(0, 2).map(b => html`<span class="dcal-tag${isLogged(b) ? ' done' : ''}">${String(clientById(b.clientId)?.name || '').split(/\s+/)[0]}</span>`)}
+      ${list.length > 2 ? html`<span class="dcal-more">+${list.length - 2}</span>` : ''}
+      ${!list.length && worked.length ? html`<span class="dcal-dot" aria-hidden="true"></span>` : ''}
+    </button>`);
+  }
+  return html`
+    <div class="cal-nav">
+      <button type="button" class="cal-arrow" data-nav="-1" aria-label="Previous month">${icon('back')}</button>
+      <div class="cal-title" aria-live="polite">${MONTHS_LONG[month]} ${year}</div>
+      <button type="button" class="cal-arrow" data-nav="1" aria-label="Next month">${icon('chevron')}</button>
+    </div>
+    <div class="dcal-grid">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(x => html`<span class="cal-dow" aria-hidden="true">${x[0]}</span>`)}${cells}</div>
+    <div class="dcal-key"><span><i class="key-tag"></i>Booked</span><span><i class="key-tag done"></i>Logged</span><span><i class="key-dot"></i>Worked</span></div>`;
+}
+
+/** One day from the diary: its bookings, with Log it, or straight to booking it if it's empty. */
+function openDaySheet(iso) {
+  const list = bookingsOn(iso);
+  const worked = workedOn(iso);
+  if (!list.length && !worked.length) { openBookingSheet({ date: iso }); return; }
+  const today = todayISO();
+  const { el } = openSheet(html`
+    <div class="sheet-head"><button type="button" class="link-btn" data-close>Close</button><h2>${dayLabel(iso, true)}</h2><span></span></div>
+    ${list.length ? html`<section class="group">${list.map(b => html`<div class="row">
+      <button type="button" class="row-main plain" data-edit="${b.id}"><span class="row-title">${clientById(b.clientId)?.name}</span><span class="row-sub">${[b.place, b.half ? 'Half day' : 'Full day', b.note].filter(Boolean).join(' · ')}</span></button>
+      ${isLogged(b) ? html`<span class="chip chip-paid">Logged</span>`
+        : iso <= today ? html`<button type="button" class="btn small primary" data-log="${b.id}">Log it</button>` : html`<span class="chip chip-sent">Booked</span>`}
+    </div>`)}</section>` : ''}
+    ${worked.length ? html`<p class="sheet-note">Worked: ${worked.map(i => `${clientById(i.clientId)?.name || 'No client'} (${i.number})`).join(', ')}</p>` : ''}
+    <button type="button" class="btn tinted block" id="d-book">${icon('plus')}Book this day</button>`, { label: dayLabel(iso, true) });
+  el.addEventListener('click', e => {
+    const log = e.target.closest('[data-log]');
+    if (log) { const b = state.bookings.find(x => x.id === log.dataset.log); if (b) logBooking(b); return; }
+    const edit = e.target.closest('[data-edit]');
+    if (edit) { const b = state.bookings.find(x => x.id === edit.dataset.edit); if (b) openBookingSheet({ booking: b }); return; }
+    if (e.target.closest('#d-book')) openBookingSheet({ date: iso });
+  });
+}
+
+function openBookingSheet({ booking = null, date = todayISO(), clientId = null } = {}) {
+  if (!state.clients.length) { toast('Add a client first'); navigate('client/new'); return; }
+  const b = booking ? { ...booking } : { id: uid(), date, clientId: clientId || clientsByRecent()[0]?.id, place: '', half: false, note: '', createdAt: Date.now() };
+  const series = booking?.seriesId ? state.bookings.filter(x => x.seriesId === booking.seriesId && x.date > booking.date) : [];
+  const { el } = openSheet(html`
+    <div class="sheet-head"><button type="button" class="link-btn" data-close>Cancel</button><h2>${booking ? 'Booking' : 'Book a day'}</h2><span></span></div>
+    <section class="group">
+      <label class="field"><span class="field-label">Date</span><input type="date" id="b-date" value="${b.date}"></label>
+      <label class="field"><span class="field-label">Client</span><select id="b-client">${sortedClients().map(c => html`<option value="${c.id}"${attr('selected', c.id === b.clientId)}>${c.name}</option>`)}</select></label>
+      <label class="field"><span class="field-label">Branch or place (optional)</span><input id="b-place" value="${b.place || ''}" placeholder="e.g. JL, Sutton" autocomplete="off" autocapitalize="words"></label>
+      <div class="quick-fill" id="b-places" role="group" aria-label="Branches"></div>
+      <div class="field"><span class="field-label">Booked for</span>
+        <div class="seg" id="b-len" role="group" aria-label="Day length"><button type="button" data-half="0" aria-pressed="${String(!b.half)}">Full day</button><button type="button" data-half="1" aria-pressed="${String(!!b.half)}">Half day</button></div>
+      </div>
+      ${booking ? '' : html`<div class="field-row">
+        <label class="field"><span class="field-label">Repeat</span><select id="b-repeat"><option value="0">Just this day</option><option value="7">Every week</option><option value="14">Every 2 weeks</option></select></label>
+        <label class="field" id="b-until-row" hidden><span class="field-label">Until</span><input type="date" id="b-until" value="${addDaysISO(b.date, 56)}"></label>
+      </div>`}
+      <label class="field"><span class="field-label">Note (optional)</span><input id="b-note" value="${b.note || ''}" placeholder="e.g. Covering a colleague, starts 9am" autocomplete="off"></label>
+    </section>
+    <p class="warn-note" id="b-warn" hidden></p>
+    <button type="button" class="btn primary block" id="b-save">${booking ? 'Save' : 'Book it'}</button>
+    ${booking && booking.date <= todayISO() && !isLogged(booking) ? html`<button type="button" class="btn tinted block" id="b-log">${icon('check')}Log this day</button>` : ''}
+    ${booking ? html`<button type="button" class="btn plain danger block" id="b-delete">${icon('trash')}Delete this booking</button>` : ''}
+    ${series.length ? html`<button type="button" class="btn plain danger block" id="b-delete-series">Delete this and the ${plural(series.length, 'later day')} in the series</button>` : ''}`, { label: 'Booking' });
+  const $ = sel => el.querySelector(sel);
+  let half = !!b.half;
+  const drawPlaces = () => {
+    const places = placesFor(clientById($('#b-client').value));
+    $('#b-places').innerHTML = places.map(p => html`<button type="button" class="chip-btn" data-place="${p}" aria-pressed="${String(p === $('#b-place').value)}">${p}</button>`.s).join('');
+    $('#b-places').hidden = !places.length;
+  };
+  const dates = () => {
+    const start = $('#b-date').value || b.date;
+    const step = Number($('#b-repeat')?.value || 0);
+    if (!step) return [start];
+    const until = $('#b-until').value || start;
+    const out = [];
+    for (let d = start; d <= until && out.length < 60; d = addDaysISO(d, step)) out.push(d);
+    return out;
+  };
+  // Days already taken: another booking, or work logged for another client.
+  const clashes = () => dates().flatMap(d => [
+    ...bookingsOn(d).filter(x => x.id !== b.id && !(x.half && half)).map(x => `${dayLabel(d)}: ${bookingText(x)}`),
+    ...workedOn(d).filter(i => i.clientId !== $('#b-client').value).map(i => `${dayLabel(d)}: worked for ${clientById(i.clientId)?.name || 'another client'}`),
+  ]);
+  const warn = () => {
+    const c = clashes();
+    $('#b-warn').hidden = !c.length;
+    $('#b-warn').textContent = c.length ? `Already booked: ${c.slice(0, 3).join('; ')}${c.length > 3 ? ` and ${c.length - 3} more` : ''}.` : '';
+    $('#b-save').textContent = booking ? 'Save' : c.length ? 'Book it anyway' : dates().length > 1 ? `Book ${plural(dates().length, 'day')}` : 'Book it';
+  };
+  drawPlaces();
+  warn();
+  $('#b-client').addEventListener('change', () => { drawPlaces(); warn(); });
+  $('#b-date').addEventListener('change', warn);
+  $('#b-repeat')?.addEventListener('change', e => { $('#b-until-row').hidden = e.target.value === '0'; warn(); });
+  $('#b-until')?.addEventListener('change', warn);
+  $('#b-place').addEventListener('input', drawPlaces);
+  $('#b-places').addEventListener('click', e => {
+    const p = e.target.closest('[data-place]');
+    if (!p) return;
+    $('#b-place').value = $('#b-place').value === p.dataset.place ? '' : p.dataset.place;
+    drawPlaces();
+  });
+  $('#b-len').addEventListener('click', e => {
+    const x = e.target.closest('[data-half]');
+    if (!x) return;
+    half = x.dataset.half === '1';
+    el.querySelectorAll('#b-len [data-half]').forEach(y => y.setAttribute('aria-pressed', String(y === x)));
+    warn();
+  });
+  $('#b-save').addEventListener('click', () => {
+    const list = dates();
+    if (!list[0]) { toast('Choose a date'); return; }
+    const fields = { clientId: $('#b-client').value, place: $('#b-place').value.trim(), half, note: $('#b-note').value.trim() };
+    if (booking) {
+      Object.assign(booking, fields, { date: list[0] });
+    } else {
+      const seriesId = list.length > 1 ? uid() : undefined;
+      for (const d of list) state.bookings.push({ id: uid(), date: d, ...fields, ...(seriesId ? { seriesId } : {}), createdAt: Date.now() });
+    }
+    persist();
+    closeSheet();
+    render({ keepScroll: true });
+    const name = clientById(fields.clientId)?.name || '';
+    toast(booking ? 'Booking saved' : list.length > 1 ? `Booked ${plural(list.length, 'day')} with ${name}` : `Booked: ${dayLabel(list[0])}, ${name}`);
+  });
+  $('#b-log')?.addEventListener('click', () => { closeSheet(); logBooking(booking); });
+  const remove = async (ids, what) => {
+    const ok = await confirmSheet({ title: `Delete ${what}?`, message: 'It comes out of your diary. Anything you’ve already logged stays on your invoices.', confirmLabel: 'Delete', danger: true });
+    if (!ok) return;
+    state.bookings = state.bookings.filter(x => !ids.includes(x.id));
+    persist();
+    render({ keepScroll: true });
+    toast(ids.length > 1 ? `${plural(ids.length, 'booking')} deleted` : 'Booking deleted');
+  };
+  $('#b-delete')?.addEventListener('click', () => remove([booking.id], 'this booking'));
+  $('#b-delete-series')?.addEventListener('click', () => remove([booking.id, ...series.map(x => x.id)], `${plural(series.length + 1, 'booking')}`));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Year-end pack: everything your accountant needs for a year, in one go
+
+const pounds = pence => ((Number(pence) || 0) / 100).toFixed(2);
+
+/** All the year's receipt photos as one PDF file, or null if there are none. */
+async function receiptsPdfFile(year, range) {
+  const items = [];
+  for (const e of year.list.filter(x => x.receipt)) {
+    const blob = await getFile(e.receipt.id);
+    if (!blob) continue;
+    items.push({
+      caption: `${fmtDateUK(e.date)}   ${e.description || e.category}   ${moneyPence(expensePence(e))}`,
+      sub: [e.category, clientById(e.clientId)?.name, e.vat ? `VAT ${moneyPence(expenseVatPence(e))}` : ''].filter(Boolean).join(' · '),
+      image: { dataUrl: await blobToDataUrl(blob), width: e.receipt.width, height: e.receipt.height },
+    });
+  }
+  if (!items.length) return null;
+  const title = `Receipts ${range.label}`;
+  const doc = renderReceipts(items, { title });
+  return new File([toPdf(doc, { title, author: state.profile.businessName || state.profile.yourName || '' })], `${title.replace(/[/\\]/g, '-')}.pdf`, { type: 'application/pdf' });
+}
+
+async function buildYearPack(range) {
+  toast('Putting your year-end pack together…');
+  const label = range.label.replace(/[/\\]/g, '-');
+  const author = state.profile.businessName || state.profile.yourName || '';
+  const clientName = id => clientById(id)?.name || '';
+  const vehicle = state.settings.mileage?.vehicle || 'car';
+  const sm = summarise(state, range);
+  const miles = mileageForRange(state.trips, range, vehicle);
+  const ex = expensesYear(state.expenses, range);
+  const csv = (text, name) => new File([text], `${name} ${label}.csv`, { type: 'text/csv' });
+  const files = [csv(csvFrom([
+    ['Year', range.label], ['From', fmtDateUK(range.start)], ['To', fmtDateUK(range.end)], ['Made on', fmtDateUK(todayISO())], [],
+    ['Invoices sent', sm.count], ['Credit notes', sm.creditCount],
+    ['Invoiced, after credit notes (£)', pounds(sm.invoiced)], ['  of which VAT (£)', pounds(sm.vat)], ['  before VAT (£)', pounds(sm.net)],
+    ['Received in the year (£)', pounds(sm.received)], ['Still owed today (£)', pounds(sm.unpaid)], ['Days worked', fmtQty(sm.days)], [],
+    ['Business miles', fmtQty(miles.miles)], ['Mileage allowance at HMRC rates (£)', pounds(miles.pence)], [],
+    ['Expenses (£)', pounds(ex.total)], ['VAT on expenses (£)', pounds(ex.vat)], ['Receipt photos', `${ex.withReceipt} of ${ex.count}`],
+  ]), 'Year summary'), csv(invoicesCsv(state, range), 'Invoices')];
+  // Every invoice and credit note sent in the year, as one PDF.
+  const sent = state.invoices
+    .filter(i => i.status !== 'draft' && i.issueDate >= range.start && i.issueDate <= range.end)
+    .sort((a, b) => a.issueDate.localeCompare(b.issueDate) || String(a.number).localeCompare(String(b.number), 'en-GB', { numeric: true }));
+  if (sent.length) {
+    const docs = sent.map(inv => renderInvoice(buildViewModel(inv, state), inv.template || state.settings.template));
+    files.push(new File([toPdf(docs, { title: `Invoices ${range.label}`, author })], `Invoices ${label}.pdf`, { type: 'application/pdf' }));
+  }
+  if (miles.count) files.push(csv(mileageCsv(miles, clientName), 'Mileage'));
+  if (ex.count) files.push(csv(expensesCsv(ex, { clientName, invoiceNumber: id => invoiceById(id)?.number || '' }), 'Expenses'));
+  const receipts = ex.withReceipt ? await receiptsPdfFile(ex, range) : null;
+  if (receipts) files.push(receipts);
+  hideToast();
+  const invoiceCount = sent.filter(i => !isCredit(i)).length, creditCount = sent.length - invoiceCount;
+  const parts = ['a summary', `${plural(invoiceCount, 'invoice')}${creditCount ? ` and ${plural(creditCount, 'credit note')}` : ''}`];
+  if (miles.count) parts.push('your mileage log');
+  if (ex.count) parts.push('expenses');
+  if (receipts) parts.push('receipt photos');
+  offerFile(files, {
+    title: 'Year-end pack',
+    note: `${range.label}: ${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}. Send them to your accountant, or save them to Files.`,
+  });
+}
+const yearPackRow = range => html`<button type="button" class="row action" data-year-pack="${range.start}">${icon('statement')}<span class="row-main"><span class="row-title">Year-end pack for ${range.label}</span><span class="row-sub">Everything in one go: summary, invoices, mileage, expenses and receipts</span></span></button>`;
 
 function NotFoundView() {
   return {

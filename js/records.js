@@ -2,6 +2,7 @@
 // No DOM access in this file.
 
 import { fmtDateUK, fmtQty, parseISO, toISO, MONTHS } from './format.js';
+import { yearStartFor, yearRange } from './summary.js';
 
 // ---------- mileage ----------
 
@@ -70,12 +71,33 @@ function monthTotals(rows, range, dateOf, amountOf) {
   return months;
 }
 
+/**
+ * Mileage for any dates (e.g. your company's year). Each journey is still priced within its own tax year,
+ * because the 10,000 miles count runs from 6 April to 5 April.
+ */
+export function mileageForRange(trips, range, vehicle = 'car') {
+  const starts = new Set();
+  for (const t of trips || []) if (t.date >= range.start && t.date <= range.end) starts.add(yearStartFor(t.date, 'tax'));
+  const rows = [...starts].sort()
+    .flatMap(s => mileageYear(trips, yearRange(s, 'tax'), vehicle).rows)
+    .filter(x => x.trip.date >= range.start && x.trip.date <= range.end);
+  return {
+    rows,
+    miles: Math.round(rows.reduce((n, x) => n + x.miles, 0) * 10) / 10,
+    pence: rows.reduce((n, x) => n + x.pence, 0),
+    count: rows.length,
+  };
+}
+
 const csvCell = v => {
   const s = String(v ?? '');
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 const pounds = pence => (pence / 100).toFixed(2);
-const toCsv = rows => '﻿' + rows.map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+// The byte-order mark at the start makes Excel read the £ signs correctly.
+const toCsv = rows => '\uFEFF' + rows.map(row => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
+/** Any table as a spreadsheet file's text (opens in Excel, Numbers or Google Sheets). */
+export const csvFrom = rows => toCsv(rows);
 
 /** Mileage log for your accountant (opens in Excel, Numbers or Google Sheets). */
 export function mileageCsv(year, clientName = () => '') {

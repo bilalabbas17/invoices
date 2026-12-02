@@ -42,7 +42,8 @@ export function defaultState() {
     invoices: [],          // invoices and credit notes (kind: 'credit')
     trips: [],             // mileage log
     expenses: [],          // receipts and costs; photos are kept in files.js
-    meta: { createdAt: Date.now(), lastBackupAt: null, example: false, hideInstallHint: false, pin: null, passkey: null },
+    bookings: [],          // days you're booked to work (the diary)
+    meta: { createdAt: Date.now(), lastBackupAt: null, example: false, hideInstallHint: false, pin: null, passkey: null, hideNudge: '' },
   };
 }
 
@@ -64,6 +65,7 @@ export function normalise(data) {
     : [];
   s.trips = Array.isArray(s.trips) ? s.trips.filter(isPlain) : [];
   s.expenses = Array.isArray(s.expenses) ? s.expenses.filter(isPlain) : [];
+  s.bookings = Array.isArray(s.bookings) ? s.bookings.filter(isPlain) : [];
   if (!s.banks.some(b => b.id === s.defaultBankId)) s.defaultBankId = s.banks[0]?.id ?? null;
   if (!isPlain(s.settings.templateNames)) s.settings.templateNames = {};
   s.settings.messages = mergeMessages(data?.settings?.messages);
@@ -186,6 +188,14 @@ export function exampleState() {
   s.expenses = [
     { id: uid(), date: addDaysISO(today, -9), description: 'Parking, Bristol', category: 'Parking and tolls', amount: 12.5, vat: 0, clientId: harbour.id, recharge: false, invoiceId: null, lineId: null, receipt: null, createdAt: Date.now() },
     { id: uid(), date: addDaysISO(today, -30), description: 'Professional body membership', category: 'Professional fees and subscriptions', amount: 180, vat: 0, clientId: null, recharge: false, invoiceId: null, lineId: null, receipt: null, createdAt: Date.now() },
+  ];
+  // A few days booked in the diary: some coming up, and one from last week that hasn't been logged.
+  const book = (date, client, place = '') => ({ id: uid(), date, clientId: client.id, place, half: false, note: '', createdAt: Date.now() });
+  const ahead = weekdays(addDaysISO(today, 1), addDaysISO(today, 15), 6);
+  s.bookings = [
+    ...ahead.slice(0, 3).map(d => book(d, harbour, 'Bristol')),
+    ...ahead.slice(3, 6).map(d => book(d, northfield, 'Leeds')),
+    book(weekdays(addDaysISO(today, -7), today, 1)[0], northfield, 'Leeds'),
   ];
   return s;
 }

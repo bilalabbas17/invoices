@@ -2,7 +2,7 @@
 // It only caches the app's own files. Your clients, invoices and bank details are never sent anywhere.
 // When the app is updated, bump VERSION so phones fetch the new files.
 
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 const CACHE = `invoices-${VERSION}`;
 const FILES = [
   './',

@@ -243,8 +243,12 @@ function pdfDate(d = new Date()) {
   return `D:${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
-/** Serialise a LayoutDoc to PDF bytes. meta: { title, author } */
-export function toPdf(doc, meta = {}) {
+/**
+ * Serialise a LayoutDoc to PDF bytes, or several LayoutDocs into one PDF (each keeps its own page size and scale).
+ * meta: { title, author }
+ */
+export function toPdf(docOrDocs, meta = {}) {
+  const docs = Array.isArray(docOrDocs) ? docOrDocs : [docOrDocs];
   const objects = [];
   let next = 1;
   const alloc = () => next++;
@@ -254,13 +258,25 @@ export function toPdf(doc, meta = {}) {
   const timesRegular = alloc(), timesBold = alloc();
 
   // Only JPEG images are embedded (the app converts logos to JPEG when they're added).
+  // The same picture, such as your logo on every invoice, is stored once.
   const images = [];
-  for (const [key, img] of doc.images) {
-    const m = /^data:image\/jpeg;base64,(.+)$/i.exec(img.dataUrl);
-    if (m) images.push({ key, id: alloc(), name: `Im${images.length + 1}`, bytes: base64ToBytes(m[1]), img });
-  }
-  const imageNames = new Map(images.map(i => [i.key, i.name]));
-  const pageIds = doc.pages.map(() => ({ page: alloc(), content: alloc() }));
+  const byData = new Map();
+  const namesPerDoc = docs.map(doc => {
+    const names = new Map();
+    for (const [key, img] of doc.images) {
+      let im = byData.get(img.dataUrl);
+      if (!im) {
+        const m = /^data:image\/jpeg;base64,(.+)$/i.exec(img.dataUrl);
+        if (!m) continue;
+        im = { id: alloc(), name: `Im${images.length + 1}`, bytes: base64ToBytes(m[1]), img };
+        images.push(im);
+        byData.set(img.dataUrl, im);
+      }
+      names.set(key, im.name);
+    }
+    return names;
+  });
+  const pageIds = docs.flatMap(doc => doc.pages.map(() => ({ page: alloc(), content: alloc() })));
 
   set(catalogId, `<< /Type /Catalog /Pages ${pagesId} 0 R /ViewerPreferences << /DisplayDocTitle true >> >>`);
   set(pagesId, `<< /Type /Pages /Kids [${pageIds.map(p => `${p.page} 0 R`).join(' ')}] /Count ${pageIds.length} >>`);
@@ -279,13 +295,16 @@ export function toPdf(doc, meta = {}) {
   }
   const xobjects = images.length ? `/XObject << ${images.map(i => `/${i.name} ${i.id} 0 R`).join(' ')} >> ` : '';
 
-  const s = doc.scale || 1;
-  doc.pages.forEach((page, i) => {
-    const ids = pageIds[i];
-    const body = pageContent(page, doc.height, imageNames);
-    const content = latin1Bytes(s === 1 ? body : `q ${num(s)} 0 0 ${num(s)} 0 0 cm\n${body}\nQ`);
-    set(ids.page, `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${num(doc.width * s)} ${num(doc.height * s)}] /Resources << /Font << /F1 ${fontRegular} 0 R /F2 ${fontBold} 0 R /F3 ${timesRegular} 0 R /F4 ${timesBold} 0 R >> ${xobjects}/ProcSet [/PDF /Text /ImageC] >> /Contents ${ids.content} 0 R >>`);
-    set(ids.content, `<< /Length ${content.length} >>\nstream\n`, content, '\nendstream');
+  let k = 0;
+  docs.forEach((doc, d) => {
+    const s = doc.scale || 1;
+    doc.pages.forEach(page => {
+      const ids = pageIds[k++];
+      const body = pageContent(page, doc.height, namesPerDoc[d]);
+      const content = latin1Bytes(s === 1 ? body : `q ${num(s)} 0 0 ${num(s)} 0 0 cm\n${body}\nQ`);
+      set(ids.page, `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${num(doc.width * s)} ${num(doc.height * s)}] /Resources << /Font << /F1 ${fontRegular} 0 R /F2 ${fontBold} 0 R /F3 ${timesRegular} 0 R /F4 ${timesBold} 0 R >> ${xobjects}/ProcSet [/PDF /Text /ImageC] >> /Contents ${ids.content} 0 R >>`);
+      set(ids.content, `<< /Length ${content.length} >>\nstream\n`, content, '\nendstream');
+    });
   });
 
   const chunks = [];
